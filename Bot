@@ -1,0 +1,45 @@
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys')
+const pino = require('pino')
+const express = require('express')
+
+// Para que Render no lo apague
+const app = express()
+app.get('/', (req, res) => res.send('Bot prendido'))
+app.listen(3000, () => console.log('Servidor web activo'))
+
+const MENSAJE_BIENVENIDA = '¡Bienvenido a la sociedad del dinero! 💰👊\n\nLeé las reglas y presentate con tu nombre 😊'
+const MENSAJE_ANTILINK = '🚫 No se permiten links en este grupo.\nTu mensaje fue eliminado.'
+
+async function start() {
+    const { state, saveCreds } = await useMultiFileAuthState('sesion')
+    const sock = makeWASocket({ auth: state, logger: pino({ level: 'silent' }), printQRInTerminal: true })
+    sock.ev.on('creds.update', saveCreds)
+
+    sock.ev.on('group-participants.update', async (update) => {
+        if (update.action === 'add') {
+            for (let p of update.participants) {
+                await sock.sendMessage(update.id, { text: `Hola @${p.split('@')[0]}!\n\n${MENSAJE_BIENVENIDA}`, mentions: [p] })
+            }
+        }
+    })
+
+    sock.ev.on('messages.upsert', async ({ messages }) => {
+        const msg = messages[0]
+        if (!msg.message || msg.key.fromMe) return
+        const texto = msg.message.conversation || msg.message.extendedTextMessage?.text || ''
+        if (!msg.key.remoteJid.endsWith('@g.us')) return
+        const tieneLink = texto.includes('http://') || texto.includes('https://') || texto.includes('wa.me/') || texto.includes('chat.whatsapp.com/')
+        if (tieneLink) {
+            await sock.sendMessage(msg.key.remoteJid, { delete: msg.key })
+            await sock.sendMessage(msg.key.remoteJid, { text: `@${msg.key.participant.split('@')[0]} ${MENSAJE_ANTILINK}`, mentions: [msg.key.participant] })
+        }
+    })
+
+    sock.ev.on('connection.update', (update) => {
+        if (update.connection === 'close') {
+            const rec = update.lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut
+            if (rec) start()
+        } else if (update.connection === 'open') console.log('✅ BOT CONECTADO')
+    })
+}
+start()
